@@ -7,6 +7,7 @@ import com.nadoumi.common.exception.NadNotFoundException;
 import com.ruoyi.common.exception.RateLimitExceededException;
 import com.ruoyi.common.exception.user.CaptchaException;
 import com.ruoyi.common.exception.user.CaptchaExpireException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,8 +68,14 @@ public class NadApiExceptionHandler {
         return problem(HttpStatus.CONFLICT, e.getMessage());
     }
 
+    /**
+     * The client only learns that something clashed; the violated key stays in the log, because the key name is
+     * the only way to tell which of a request's many inserts collided.
+     */
     @ExceptionHandler(DuplicateKeyException.class)
-    public ProblemDetail duplicate(DuplicateKeyException e) {
+    public ProblemDetail duplicate(DuplicateKeyException e, HttpServletRequest request) {
+        log.warn("unique key violated on {} {}: {}", request.getMethod(), request.getRequestURI(),
+                e.getMostSpecificCause().getMessage());
         return problem(HttpStatus.CONFLICT, "conflicts with an existing record");
     }
 
