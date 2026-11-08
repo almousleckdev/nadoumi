@@ -29,6 +29,8 @@ import java.time.LocalDateTime;
 import java.time.Year;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -41,6 +43,9 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Service
 public class ScholarshipAdminService {
+
+    private static final String SLUG_KEY = "uk_scholarship_slug";
+    private static final int SLUG_RETRY_SUFFIX_LENGTH = 6;
 
     private final ScholarshipMapper mapper;
     private final UniversityService universityService;
@@ -84,7 +89,7 @@ public class ScholarshipAdminService {
             s.setPublishedAt(LocalDateTime.now());
             assignReferenceCode(s);
         }
-        mapper.insert(s);
+        insertWithFreeSlug(s);
         children.replace(s.getId(), req);
         if (publishing) {
             emitPublished(s);
@@ -141,18 +146,27 @@ public class ScholarshipAdminService {
 
     @Transactional(rollbackFor = Exception.class)
     public MediaUploadResult uploadHero(long id, MultipartFile file) {
-        load(id);
+        Long previous = load(id).getHeroMediaId();
         MediaUploadResult result = uploadFor(id, file, MediaCategory.SCHOLARSHIP_HERO);
         mapper.updateHeroMediaId(id, result.mediaId());
+        retire(previous);
         return result;
     }
 
     @Transactional(rollbackFor = Exception.class)
     public MediaUploadResult uploadCover(long id, MultipartFile file) {
-        load(id);
+        Long previous = load(id).getCoverMediaId();
         MediaUploadResult result = uploadFor(id, file, MediaCategory.SCHOLARSHIP_COVER);
         mapper.updateCoverMediaId(id, result.mediaId());
+        retire(previous);
         return result;
+    }
+
+    /** A replaced image must not stay ACTIVE: nothing points at it any more, yet it would keep showing as media. */
+    private void retire(Long previousMediaId) {
+        if (previousMediaId != null) {
+            media.softDelete(previousMediaId, AuditActor.userId());
+        }
     }
 
     private MediaUploadResult uploadFor(long scholarshipId, MultipartFile file, MediaCategory category) {
@@ -253,6 +267,29 @@ public class ScholarshipAdminService {
         String prefix = "NAC-" + Year.now().getValue() + "-";
         Integer max = mapper.maxReferenceSeq(prefix);
         s.setReferenceCode(prefix + String.format(Locale.ROOT, "%04d", (max == null ? 0 : max) + 1));
+    }
+
+    /**
+     * Picking a free slug and inserting are two steps, so a concurrent create with the same title can take the slug
+     * in between. A transaction snapshot may not see that row yet, so the retry uses a random suffix rather than
+     * another look-up.
+     */
+    private void insertWithFreeSlug(Scholarship s) {
+        try {
+            mapper.insert(s);
+        }
+        catch (DuplicateKeyException e) {
+            if (!violatesSlugKey(e)) {
+                throw e;
+            }
+            s.setSlug(s.getSlug() + "-" + UUID.randomUUID().toString().substring(0, SLUG_RETRY_SUFFIX_LENGTH));
+            mapper.insert(s);
+        }
+    }
+
+    private static boolean violatesSlugKey(DuplicateKeyException e) {
+        String cause = e.getMostSpecificCause().getMessage();
+        return cause != null && cause.contains(SLUG_KEY);
     }
 
     /** The slug is always derived from the title -- lower-case kebab, de-duplicated. */
