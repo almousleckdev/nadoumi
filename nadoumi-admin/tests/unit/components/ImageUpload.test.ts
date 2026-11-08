@@ -70,7 +70,7 @@ describe('ImageUpload', () => {
   })
 
   it('flush resolves true and emits the media id when the upload succeeds', async () => {
-    http.post.mockResolvedValueOnce({ data: { mediaId: 77, url: 'https://res.cloudinary.com/y.png' } })
+    http.post.mockResolvedValueOnce({ mediaId: 77, url: 'https://res.cloudinary.com/y.png' })
     const w = mountUpload({ deferred: true, resolveAction: (id: number | string) => `/x/${id}/logo` })
     const file = new File(['x'], 'a.png', { type: 'image/png' })
     await w.findComponent({ name: 'ElUpload' }).props('beforeUpload')?.(file)

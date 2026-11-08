@@ -157,8 +157,8 @@ async function flush(id: number | string): Promise<boolean> {
   const fd = new FormData()
   fd.append('file', pendingRaw.value)
   try {
-    const res = await request.post<UploadResult>(target, fd)
-    const body = res.data
+    // the shared request helper already unwraps the response body
+    const body = await request.post<unknown, UploadResult>(target, fd)
     if (typeof body?.mediaId !== 'number') return false
     freshUrl.value = body.url ?? null
     emit('update:modelValue', body.mediaId)
