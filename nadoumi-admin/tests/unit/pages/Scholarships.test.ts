@@ -17,12 +17,20 @@ vi.mock('@/api/scholarship', async (orig) => ({
   listScholarshipCategories: vi.fn().mockResolvedValue([]),
 }))
 
+vi.mock('@/views/scholarships/scholarshipForm', async (orig) => {
+  const actual = await orig<typeof import('@/views/scholarships/scholarshipForm')>()
+  // a create form that passes validation, so the save flow can run
+  return { ...actual, blankForm: () => ({ ...actual.blankForm(), title: 'CSC Master', country: 'CN', levels: ['MASTER'] }) }
+})
+
 vi.mock('@/api/fx', () => ({ cnyToUsdRate: vi.fn().mockResolvedValue(0.14), DEFAULT_CNY_USD_RATE: 0.1381 }))
 
 const confirm = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 
 import Scholarships from '@/views/scholarships/index.vue'
+import Drawer from '@/components/ui/Drawer.vue'
+import { createScholarship } from '@/api/scholarship'
 import ScholarshipDrawer from '@/views/scholarships/ScholarshipDrawer.vue'
 import ImageUpload from '@/components/ui/ImageUpload.vue'
 import { useUserStore } from '@/stores/user'
@@ -100,7 +108,10 @@ describe('Scholarships list', () => {
 })
 
 describe('ScholarshipDrawer media uploads', () => {
-  beforeEach(() => setActivePinia(createPinia()))
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.mocked(createScholarship).mockReset()
+  })
 
   function mountDrawer(scholarship: Scholarship | null) {
     return mount(ScholarshipDrawer, { props: { modelValue: true, scholarship }, ...mountOpts() })
@@ -118,5 +129,25 @@ describe('ScholarshipDrawer media uploads', () => {
     const editUploads = editing.findAllComponents(ImageUpload)
     expect(editUploads.every(u => u.props('deferred') === false)).toBe(true)
     expect(editUploads[0]!.props('previewUrl')).toBe('https://res.cloudinary.com/cover.png')
+  })
+
+  it('creates the scholarship once when Save is triggered twice in quick succession', async () => {
+    vi.mocked(createScholarship).mockResolvedValue({ ...row, view: { ...row.view, id: 9 } } as unknown as Scholarship)
+    const wrapper = mount(ScholarshipDrawer, {
+      props: { modelValue: true, scholarship: null },
+      ...mountOpts(),
+      global: {
+        ...mountOpts().global,
+        stubs: { ElForm: { template: '<form><slot /></form>', methods: { validate: () => Promise.resolve(true) } } },
+      },
+    })
+    await flushPromises()
+
+    const drawer = wrapper.findComponent(Drawer)
+    drawer.vm.$emit('save')
+    drawer.vm.$emit('save')
+    await flushPromises()
+
+    expect(createScholarship).toHaveBeenCalledTimes(1)
   })
 })

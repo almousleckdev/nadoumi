@@ -55,13 +55,15 @@ watch(() => props.modelValue, async (open) => {
 }, { immediate: true })
 
 async function save() {
-  await formRef.value?.validate()
-  if (!form.levels.length) {
-    ElMessage.warning(t('scholarship.needLevel'))
-    return
-  }
+  // claimed before the first await, so a second click cannot start another create
+  if (saving.value) return
   saving.value = true
   try {
+    await formRef.value?.validate()
+    if (!form.levels.length) {
+      ElMessage.warning(t('scholarship.needLevel'))
+      return
+    }
     const saved = props.scholarship
       ? await updateScholarship(props.scholarship.view.id, buildPayload(form))
       : await createScholarship(buildPayload(form))
