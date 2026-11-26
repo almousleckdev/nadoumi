@@ -3,6 +3,7 @@ package com.ruoyi.db;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.nadoumi.common.text.Slugs;
 import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -100,15 +101,117 @@ class FlywayMigrationsIT {
         assertThat(single(ds, "SELECT COUNT(DISTINCT major_id) FROM nad_program_major")).isEqualTo("2");
     }
 
+    private static final String SPLIT_SOURCE = "scholarship-high-level-postgraduate-program";
+    private static final String SPLIT_ROWS = "FROM nad_scholarship s WHERE s.create_by = 'flyway-V145'";
+
+    private String splitRow(DataSource ds, String column, String slugPrefix) throws Exception {
+        return single(ds, "SELECT " + column + " FROM nad_scholarship s JOIN nad_scholarship_eligibility e "
+                + "ON e.scholarship_id = s.id JOIN nad_scholarship_level_stipend p ON p.scholarship_id = s.id "
+                + "WHERE s.slug = '" + slugPrefix + "-csc-high-level-postgraduate-scholarship'");
+    }
+
+    private String splitCount(DataSource ds, String condition) throws Exception {
+        return single(ds, "SELECT COUNT(*) " + SPLIT_ROWS + " AND (" + condition + ")");
+    }
+
+    @Test
+    void highLevelScholarship_isSplitPerProgramAndLevel() throws Exception {
+        DataSource ds = freshSchema("split_db");
+        flyway(ds).target(MigrationVersion.fromVersion("144")).load().migrate();
+        String taken = "master-s-in-botany-csc-high-level-postgraduate-scholarship";
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("UPDATE nad_scholarship SET cover_image_url = '/c.jpg', service_fee_amount = 150, "
+                    + "service_fee_currency = 'USD', slots = 20, publish_status = 'PUBLISHED' WHERE slug = '" + SPLIT_SOURCE + "'");
+            st.execute("INSERT INTO nad_university (name, slug, country) VALUES ('Zzyzx Partner University', 'zzyzx', 'CN')");
+            st.execute("INSERT INTO nad_scholarship_internal (scholarship_id, university_id, operational_notes) "
+                    + "SELECT s.id, u.id, 'private note' FROM nad_scholarship s, nad_university u "
+                    + "WHERE s.slug = '" + SPLIT_SOURCE + "' AND u.slug = 'zzyzx'");
+            st.execute("INSERT INTO nad_scholarship (slug, title, country, funding_model) VALUES ('" + taken + "', 'Mine', 'CN', 'FULLY')");
+        }
+
+        flyway(ds).load().migrate();
+
+        assertThat(splitCount(ds, "1 = 1")).isEqualTo("81"); // 82 less the program whose slug was taken
+        assertThat(single(ds, "SELECT COUNT(*) " + SPLIT_ROWS + " AND s.title LIKE 'Master''s in %'")).isEqualTo("54");
+        assertThat(single(ds, "SELECT COUNT(*) " + SPLIT_ROWS + " AND s.title LIKE 'PhD in %'")).isEqualTo("27");
+        for (String child : new String[] { "level", "level_stipend", "field", "document_requirement", "coverage",
+                "eligibility", "intake", "category_link", "internal" }) {
+            assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship_" + child + " x JOIN nad_scholarship s "
+                    + "ON s.id = x.scholarship_id WHERE s.slug = '" + taken + "'")).as(child).isEqualTo("0");
+        }
+        String[][] perRow = { { "level", "1" }, { "level_stipend", "1" }, { "field", "1" },
+                { "document_requirement", "11" }, { "coverage", "4" }, { "eligibility", "1" }, { "intake", "1" },
+                { "category_link", "3" }, { "internal", "1" } };
+        for (String[] expected : perRow) {
+            assertThat(splitCount(ds, "(SELECT COUNT(*) FROM nad_scholarship_" + expected[0]
+                    + " x WHERE x.scholarship_id = s.id) <> " + expected[1])).as(expected[0]).isEqualTo("0");
+        }
+        assertThat(splitCount(ds, "NOT EXISTS (SELECT 1 FROM nad_scholarship_internal i JOIN nad_university u "
+                + "ON u.id = i.university_id WHERE i.scholarship_id = s.id AND u.slug = 'zzyzx' "
+                + "AND i.operational_notes = 'private note')")).isEqualTo("0");
+        assertThat(splitCount(ds, "NOT (s.cover_image_url <=> '/c.jpg') OR NOT (s.service_fee_amount <=> 150) "
+                + "OR s.publish_status <> 'DRAFT' OR s.status <> 'ACTIVE' OR s.slots IS NOT NULL "
+                + "OR s.reference_code IS NOT NULL OR s.published_at IS NOT NULL")).isEqualTo("0");
+        assertThat(splitCount(ds, "NOT EXISTS (SELECT 1 FROM nad_scholarship_level l JOIN nad_scholarship_field f "
+                + "ON f.scholarship_id = l.scholarship_id AND f.level = l.level AND f.name = s.field "
+                + "WHERE l.scholarship_id = s.id AND l.level = IF(s.title LIKE 'PhD%', 'PHD', 'MASTER'))")).isEqualTo("0");
+
+        String master = "master-s-in-silviculture";
+        String phd = "phd-in-silviculture";
+        assertThat(splitRow(ds, "e.age_max", master)).isEqualTo("35");
+        assertThat(splitRow(ds, "p.amount", master)).isEqualTo("3000.00");
+        assertThat(splitRow(ds, "e.age_max", phd)).isEqualTo("40");
+        assertThat(splitRow(ds, "p.amount", phd)).isEqualTo("3500.00");
+        assertThat(splitRow(ds, "s.teaching_language", master)).isEqualTo("BOTH");
+
+        String journalism = "master-s-in-journalism-and-communication";
+        assertThat(splitRow(ds, "s.teaching_language", journalism)).isEqualTo("CHINESE");
+        assertThat(splitRow(ds, "CONCAT_WS(',', e.ielts_min, e.toefl_min)", journalism)).isEmpty();
+        assertThat(splitRow(ds, "CONCAT(s.requirements, e.notes)", journalism)).contains("HSK 4").doesNotContain("IELTS", "TOEFL");
+        assertThat(splitCount(ds, "s.teaching_language = 'CHINESE'")).isEqualTo("2");
+
+        String prose = "CONCAT_WS(' ', s.summary, s.benefits, s.requirements, (SELECT GROUP_CONCAT(detail) "
+                + "FROM nad_scholarship_coverage v WHERE v.scholarship_id = s.id))";
+        assertThat(splitCount(ds, "s.title LIKE 'Master%' AND " + prose + " REGEXP '3,500|1,000|PhD'")).isEqualTo("0");
+        assertThat(splitCount(ds, "s.title LIKE 'PhD%' AND " + prose + " REGEXP '3,000 per month|CNY 700|Master''s (applicant|program)'"))
+                .isEqualTo("0");
+        assertThat(splitCount(ds, "CONCAT_WS(' ', s.slug, s.title, s.summary, s.benefits, s.requirements, s.policy) "
+                + "REGEXP 'Zzyzx|Nanjing|Forestry University|NJFU'")).isEqualTo("0");
+
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT s.slug, s.title " + SPLIT_ROWS)) {
+            while (rs.next()) {
+                assertThat(rs.getString("slug")).isEqualTo(Slugs.slugify(rs.getString("title")));
+            }
+        }
+        assertThat(single(ds, "SELECT CONCAT(publish_status, '/', status) FROM nad_scholarship WHERE slug = '"
+                + SPLIT_SOURCE + "'")).isEqualTo("DRAFT/INACTIVE");
+        assertThat(single(ds, "SELECT COUNT(*) FROM v_scholarship_student v JOIN nad_scholarship s ON s.id = v.id "
+                + "WHERE s.create_by = 'flyway-V145' OR s.slug = '" + SPLIT_SOURCE + "'")).isEqualTo("0");
+    }
+
+    @Test
+    void splitMigration_doesNothing_whenSourceIsMissing() throws Exception {
+        DataSource ds = freshSchema("split_missing_db");
+        flyway(ds).target(MigrationVersion.fromVersion("144")).load().migrate();
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("DELETE FROM nad_scholarship WHERE slug = '" + SPLIT_SOURCE + "'");
+        }
+
+        flyway(ds).load().migrate();
+
+        assertThat(splitCount(ds, "1 = 1")).isEqualTo("0");
+    }
+
     @Test
     void freshDatabase_appliesTheWholeChain() throws Exception {
         DataSource ds = freshSchema("fresh_db");
 
         int applied = flyway(ds).load().migrate().migrationsExecuted;
 
-        // V1 baseline + V2..V143 (gaps at V12/13/15/69/70/78/84-86 are retired/reserved
+        // V1 baseline + V2..V145 (gaps at V12/13/15/69/70/78/84-86 are retired/reserved
         // numbers never written — see database.md; DATABASE_DESIGN.md §6 is authoritative)
-        assertThat(applied).isEqualTo(134);
+        assertThat(applied).isEqualTo(136);
         assertThat(single(ds, "SELECT COUNT(*) FROM nad_wf_definition WHERE status = 'ACTIVE'")).isEqualTo("3");
         assertThat(tableExists(ds, "nad_user_presence")).isTrue();
         // a Cloudinary delivery URL is far longer than RuoYi's stock varchar(100)
@@ -465,7 +568,7 @@ class FlywayMigrationsIT {
 
         int applied = flyway(ds).load().migrate().migrationsExecuted;
 
-        assertThat(applied).isEqualTo(133); // V2..V143, same gaps as above
+        assertThat(applied).isEqualTo(135); // V2..V145, same gaps as above
         assertThat(single(ds, "SELECT type FROM flyway_schema_history WHERE version = '1'")).isEqualTo("BASELINE");
         assertThat(tableExists(ds, "nad_applicant")).isTrue();
         assertThat(single(ds, "SELECT COUNT(*) FROM sys_role WHERE role_key IN ('ops_manager','case_officer')"))
