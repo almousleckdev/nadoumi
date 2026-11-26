@@ -243,6 +243,10 @@
         update nad_scholarship set cover_media_id = #{mediaId}, update_time = now() where id = #{id}
     </update>
 
+    <select id="countMediaReferences" resultType="int">
+        select count(*) from nad_scholarship where hero_media_id = #{mediaId} or cover_media_id = #{mediaId}
+    </select>
+
     <update id="markPublished">
         update nad_scholarship set published_at = coalesce(published_at, now()) where id = #{id}
     </update>

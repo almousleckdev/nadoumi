@@ -109,6 +109,32 @@ class ScholarshipAdminServiceTest {
         verify(media, never()).softDelete(anyLong(), anyLong());
     }
 
+    @Test
+    void shouldKeepPreviousCover_whenAnotherScholarshipStillUsesIt() {
+        Scholarship stored = row(SCHOLARSHIP_ID);
+        stored.setCoverMediaId(OLD_MEDIA_ID);
+        when(mapper.findById(SCHOLARSHIP_ID)).thenReturn(stored);
+        when(mapper.countMediaReferences(OLD_MEDIA_ID)).thenReturn(1);
+        givenStoredUploadReturns(NEW_MEDIA_ID);
+
+        service.uploadCover(SCHOLARSHIP_ID, IMAGE);
+
+        verify(media, never()).softDelete(anyLong(), anyLong());
+    }
+
+    @Test
+    void shouldKeepPreviousHero_whenAnotherScholarshipStillUsesIt() {
+        Scholarship stored = row(SCHOLARSHIP_ID);
+        stored.setHeroMediaId(OLD_MEDIA_ID);
+        when(mapper.findById(SCHOLARSHIP_ID)).thenReturn(stored);
+        when(mapper.countMediaReferences(OLD_MEDIA_ID)).thenReturn(1);
+        givenStoredUploadReturns(NEW_MEDIA_ID);
+
+        service.uploadHero(SCHOLARSHIP_ID, IMAGE);
+
+        verify(media, never()).softDelete(anyLong(), anyLong());
+    }
+
     private static ScholarshipRequest requestTitled(String title) {
         return new ScholarshipRequest(title, null, "CN", null, null, null, null, null, FundingModel.FULLY, null, null,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,

@@ -162,9 +162,12 @@ public class ScholarshipAdminService {
         return result;
     }
 
-    /** A replaced image must not stay ACTIVE: nothing points at it any more, yet it would keep showing as media. */
+    /**
+     * A replaced image must not stay ACTIVE once nothing points at it, yet scholarships can share one asset, so it
+     * is kept while any of them still uses it.
+     */
     private void retire(Long previousMediaId) {
-        if (previousMediaId != null) {
+        if (previousMediaId != null && mapper.countMediaReferences(previousMediaId) == 0) {
             media.softDelete(previousMediaId, AuditActor.userId());
         }
     }

@@ -64,6 +64,9 @@ public interface ScholarshipMapper {
 
     int updateCoverMediaId(@Param("id") long id, @Param("mediaId") Long mediaId);
 
+    /** Scholarships using the asset as hero or cover. */
+    int countMediaReferences(@Param("mediaId") long mediaId);
+
     // ---- children (shared by public + staff assembly) ----
 
     List<String> findLevels(@Param("scholarshipId") Long scholarshipId);
