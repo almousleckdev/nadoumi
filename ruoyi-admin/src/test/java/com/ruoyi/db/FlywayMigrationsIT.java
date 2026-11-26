@@ -129,7 +129,7 @@ class FlywayMigrationsIT {
             st.execute("INSERT INTO nad_scholarship (slug, title, country, funding_model) VALUES ('" + taken + "', 'Mine', 'CN', 'FULLY')");
         }
 
-        flyway(ds).load().migrate();
+        flyway(ds).target(MigrationVersion.fromVersion("145")).load().migrate();
 
         assertThat(splitCount(ds, "1 = 1")).isEqualTo("81"); // 82 less the program whose slug was taken
         assertThat(single(ds, "SELECT COUNT(*) " + SPLIT_ROWS + " AND s.title LIKE 'Master''s in %'")).isEqualTo("54");
@@ -198,9 +198,112 @@ class FlywayMigrationsIT {
             st.execute("DELETE FROM nad_scholarship WHERE slug = '" + SPLIT_SOURCE + "'");
         }
 
-        flyway(ds).load().migrate();
+        flyway(ds).target(MigrationVersion.fromVersion("145")).load().migrate();
 
         assertThat(splitCount(ds, "1 = 1")).isEqualTo("0");
+    }
+
+    private static final String RENAMED_SOURCE = "csc-scholarship-high-level-postgraduate-program";
+
+    /** Levels and fee rules staff chose for every split record: CNY 1,000 to apply, a service fee per level, no labels. */
+    private void assertChosenFeesAndNoLabels(DataSource ds, String marker) throws Exception {
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship s JOIN nad_scholarship_level l ON l.scholarship_id = s.id "
+                + "WHERE s.create_by = '" + marker + "' AND (NOT (s.application_fee_amount <=> 1000) "
+                + "OR NOT (s.application_fee_currency <=> 'CNY') OR NOT (s.service_fee_currency <=> 'CNY') "
+                + "OR NOT (s.service_fee_amount <=> IF(l.level = 'PHD', 7000, 5000)) "
+                + "OR s.is_featured OR s.is_recommended OR s.is_hot)")).isEqualTo("0");
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship WHERE create_by = '" + marker
+                + "' AND (policy NOT LIKE '%CNY 1,000%' OR policy LIKE '%CNY 400%')")).isEqualTo("0");
+    }
+
+    @Test
+    void renamedScholarship_isSplitByV146_withStaffSettingsAndTemplate() throws Exception {
+        DataSource ds = freshSchema("renamed_db");
+        flyway(ds).target(MigrationVersion.fromVersion("144")).load().migrate();
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("UPDATE nad_scholarship SET slug = '" + RENAMED_SOURCE + "', "
+                    + "title = 'CSC - Scholarship-High-level Postgraduate Program', cover_image_url = '/c.jpg', "
+                    + "application_fee_amount = 1000, service_fee_amount = 6000, service_fee_currency = 'CNY', "
+                    + "is_featured = 1, is_recommended = 1, is_hot = 1 WHERE slug = '" + SPLIT_SOURCE + "'");
+            st.execute("INSERT INTO nad_scholarship_fee (scholarship_id, kind, amount, currency) SELECT s.id, k.kind, k.amount, 'CNY' "
+                    + "FROM nad_scholarship s, (SELECT 'APPLICATION' kind, 400 amount UNION ALL SELECT 'NADOUMI_SERVICE', 6000) k "
+                    + "WHERE s.slug = '" + RENAMED_SOURCE + "'");
+            st.execute("INSERT INTO nad_media_asset (id, access_class, category, resource_type, delivery_type, public_id, "
+                    + "original_filename, content_type, byte_size, uploaded_by, owner_kind, owner_id) VALUES (900, 'PROTECTED', "
+                    + "'DOCUMENT_TEMPLATE', 'raw', 'authenticated', 't/900', 'form.pdf', 'application/pdf', 10, 1, 'SCHOLARSHIP', 1)");
+            st.execute("INSERT INTO nad_document_template (scope, ref_id, title, file_name, media_id) "
+                    + "SELECT 'SCHOLARSHIP', id, 'Study plan', 'form.pdf', 900 FROM nad_scholarship WHERE slug = '" + RENAMED_SOURCE + "'");
+        }
+        flyway(ds).target(MigrationVersion.fromVersion("145")).load().migrate();
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship WHERE create_by = 'flyway-V145'")).isEqualTo("0");
+
+        flyway(ds).load().migrate();
+
+        String created = "FROM nad_scholarship s WHERE s.create_by = 'flyway-V146'";
+        assertThat(single(ds, "SELECT COUNT(*) " + created)).isEqualTo("82");
+        assertChosenFeesAndNoLabels(ds, "flyway-V146");
+        assertThat(single(ds, "SELECT COUNT(*) " + created + " AND (publish_status <> 'DRAFT' OR status <> 'ACTIVE' "
+                + "OR NOT (cover_image_url <=> '/c.jpg'))")).isEqualTo("0");
+        for (String[] expected : new String[][] { { "level", "1" }, { "level_stipend", "1" }, { "field", "1" },
+                { "document_requirement", "11" }, { "coverage", "4" }, { "eligibility", "1" }, { "fee", "2" } }) {
+            assertThat(single(ds, "SELECT COUNT(*) " + created + " AND (SELECT COUNT(*) FROM nad_scholarship_" + expected[0]
+                    + " x WHERE x.scholarship_id = s.id) <> " + expected[1])).as(expected[0]).isEqualTo("0");
+        }
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship_fee f JOIN nad_scholarship s ON s.id = f.scholarship_id "
+                + "JOIN nad_scholarship_level l ON l.scholarship_id = s.id WHERE s.create_by = 'flyway-V146' AND f.amount <> "
+                + "IF(f.kind = 'APPLICATION', 1000, IF(l.level = 'PHD', 7000, 5000))")).isEqualTo("0");
+        assertThat(single(ds, "SELECT COUNT(*) " + created + " AND (SELECT COUNT(*) FROM nad_document_template t "
+                + "WHERE t.scope = 'SCHOLARSHIP' AND t.ref_id = s.id AND t.media_id = 900) <> 1")).isEqualTo("0");
+        assertThat(single(ds, "SELECT CONCAT_WS('/', publish_status, status, service_fee_amount, is_hot) "
+                + "FROM nad_scholarship WHERE slug = '" + RENAMED_SOURCE + "'")).isEqualTo("DRAFT/INACTIVE/6000.00/1");
+    }
+
+    @Test
+    void alreadySplitDatabase_getsNoDuplicates_andPublishedRowsAreLeftAlone() throws Exception {
+        DataSource ds = freshSchema("already_split_db");
+        flyway(ds).target(MigrationVersion.fromVersion("145")).load().migrate();
+        String published = "master-s-in-botany-csc-high-level-postgraduate-scholarship";
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("UPDATE nad_scholarship SET publish_status = 'PUBLISHED', is_hot = 1 WHERE slug = '" + published + "'");
+        }
+
+        flyway(ds).load().migrate();
+
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship WHERE create_by = 'flyway-V146'")).isEqualTo("0");
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship WHERE create_by = 'flyway-V145'")).isEqualTo("82");
+        assertThat(single(ds, "SELECT CONCAT_WS('/', application_fee_amount, is_hot, IFNULL(service_fee_amount, 'none')) "
+                + "FROM nad_scholarship WHERE slug = '" + published + "'")).isEqualTo("400.00/1/none");
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("DELETE FROM nad_scholarship WHERE slug = '" + published + "'");
+        }
+        assertChosenFeesAndNoLabels(ds, "flyway-V145");
+    }
+
+    @Test
+    void v146_failsLoudly_whenThereIsNothingToSplit() throws Exception {
+        DataSource ds = freshSchema("nothing_to_split_db");
+        flyway(ds).target(MigrationVersion.fromVersion("144")).load().migrate();
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("DELETE FROM nad_scholarship WHERE slug = '" + SPLIT_SOURCE + "'");
+        }
+
+        assertThatThrownBy(() -> flyway(ds).load().migrate()).hasMessageContaining("v146_expected_82_split_scholarships");
+    }
+
+    @Test
+    void v146_createsNothing_whenItCannotCreateAll82() throws Exception {
+        DataSource ds = freshSchema("partial_split_db");
+        flyway(ds).target(MigrationVersion.fromVersion("144")).load().migrate();
+        try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
+            st.execute("UPDATE nad_scholarship SET slug = '" + RENAMED_SOURCE + "' WHERE slug = '" + SPLIT_SOURCE + "'");
+            st.execute("INSERT INTO nad_scholarship (slug, title, country, funding_model) VALUES "
+                    + "('phd-in-botany-csc-high-level-postgraduate-scholarship', 'Mine', 'CN', 'FULLY')");
+        }
+
+        assertThatThrownBy(() -> flyway(ds).load().migrate()).hasMessageContaining("v146_expected_82_split_scholarships");
+
+        assertThat(single(ds, "SELECT COUNT(*) FROM nad_scholarship WHERE create_by = 'flyway-V146'")).isEqualTo("0");
+        assertThat(single(ds, "SELECT status FROM nad_scholarship WHERE slug = '" + RENAMED_SOURCE + "'")).isEqualTo("ACTIVE");
     }
 
     @Test
@@ -209,9 +312,9 @@ class FlywayMigrationsIT {
 
         int applied = flyway(ds).load().migrate().migrationsExecuted;
 
-        // V1 baseline + V2..V145 (gaps at V12/13/15/69/70/78/84-86 are retired/reserved
+        // V1 baseline + V2..V146 (gaps at V12/13/15/69/70/78/84-86 are retired/reserved
         // numbers never written — see database.md; DATABASE_DESIGN.md §6 is authoritative)
-        assertThat(applied).isEqualTo(136);
+        assertThat(applied).isEqualTo(137);
         assertThat(single(ds, "SELECT COUNT(*) FROM nad_wf_definition WHERE status = 'ACTIVE'")).isEqualTo("3");
         assertThat(tableExists(ds, "nad_user_presence")).isTrue();
         // a Cloudinary delivery URL is far longer than RuoYi's stock varchar(100)
@@ -568,7 +671,7 @@ class FlywayMigrationsIT {
 
         int applied = flyway(ds).load().migrate().migrationsExecuted;
 
-        assertThat(applied).isEqualTo(135); // V2..V145, same gaps as above
+        assertThat(applied).isEqualTo(136); // V2..V146, same gaps as above
         assertThat(single(ds, "SELECT type FROM flyway_schema_history WHERE version = '1'")).isEqualTo("BASELINE");
         assertThat(tableExists(ds, "nad_applicant")).isTrue();
         assertThat(single(ds, "SELECT COUNT(*) FROM sys_role WHERE role_key IN ('ops_manager','case_officer')"))
