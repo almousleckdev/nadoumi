@@ -14,4 +14,7 @@ public interface DocumentTemplateMapper {
     DocumentTemplate findById(@Param("id") long id);
 
     int delete(@Param("id") long id);
+
+    /** Templates, on any opportunity, that point at the file. */
+    int countByMediaId(@Param("mediaId") long mediaId);
 }

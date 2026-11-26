@@ -71,7 +71,10 @@ public class DocumentTemplateService {
             throw new NadNotFoundException("template not found");
         }
         mapper.delete(id);
-        media.softDelete(template.getMediaId(), userId);
+        // opportunities can share one file, so it is retired only with its last template
+        if (mapper.countByMediaId(template.getMediaId()) == 0) {
+            media.softDelete(template.getMediaId(), userId);
+        }
     }
 
     @Transactional(readOnly = true)

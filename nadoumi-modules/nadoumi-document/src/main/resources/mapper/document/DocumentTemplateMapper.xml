@@ -30,5 +30,9 @@
         select <include refid="cols"/> from nad_document_template where id = #{id}
     </select>
 
+    <select id="countByMediaId" resultType="int">
+        select count(*) from nad_document_template where media_id = #{mediaId}
+    </select>
+
     <delete id="delete">delete from nad_document_template where id = #{id}</delete>
 </mapper>
